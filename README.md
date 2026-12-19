@@ -1,5 +1,10 @@
 # GuardRail-X
 
+[![CI](https://github.com/shawnk1188/guardrail_x/actions/workflows/ci.yml/badge.svg)](https://github.com/shawnk1188/guardrail_x/actions/workflows/ci.yml)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![MCP Compatible](https://img.shields.io/badge/MCP-JSON--RPC%202.0-purple.svg)](https://modelcontextprotocol.io)
+
 **Enterprise-grade AI Agent Security Proxy, Session Taint Engine, and MCP Security Gateway in Python.**
 
 GuardRail-X sits between autonomous LLM agents (or Model Context Protocol clients) and downstream enterprise tools/APIs, enforcing **deterministic, application-layer security** without relying on LLM system prompts for access control.
@@ -12,6 +17,7 @@ GuardRail-X sits between autonomous LLM agents (or Model Context Protocol client
 
 - **Transparent MCP Security Proxy (`src/mcp_proxy.py`)**: Drop-in JSON-RPC 2.0 stdio gateway between any MCP client (Claude Desktop, Cursor, LangGraph, OpenAI Agents SDK) and upstream MCP tool servers—enforcing server-side identity binding, role-filtered `tools/list` (*Principle of Least Visibility*), automatic untrusted output isolation, and HITL suspension/forwarding.
 - **Session Taint Tracking / "Lethal Trifecta" Defense (`src/taint_tracker.py`)**: Stateful per-session information-flow tracking (Redis + thread-safe in-memory TTL fallback) that blocks outbound exfiltration when a session combines *untrusted input + sensitive data access + external communication*—even against stealth, paraphrased, or zero-keyword injections.
+- **Velocity & Cumulative Spend Guardrail / Anti-Smurfing (`src/velocity_limiter.py`)**: Sliding-window per-principal call-rate limits and cumulative monetary spend budgets (Redis `WATCH`/`MULTI` + memory, with optional `strict_redis=True` fail-closed mode) that stop split-transaction attacks (e.g., `3 x $200` refunds bypassing a `$250` per-call cap) and runaway tool loops, while automatically releasing reserved spend if a HITL ticket is rejected or fails dispatch.
 - **Deterministic 4-Dimension RBAC (`src/rbac.py`)**: Fail-closed YAML policy engine enforcing Principal Identity, Tool Scope & Action, Server-Side Data Classification Floors (preventing caller downgrades), and recursive Payload Constraints (nested forbidden keys, monetary caps, bulk query limits, and `email.utils.getaddresses()` multi-recipient domain allowlisting across `to`/`cc`/`bcc`).
 - **4-Tier Risk Classification & Atomic HITL (`src/hitl_manager.py`)**: Stateful approval lifecycle (`PENDING` → `APPROVED` → `EXECUTED` / `FAILED` or `REJECTED`) with separation of duties (blocks self-approval), optional reviewer role enforcement, policy re-evaluation on approval, and atomic state transitions (`threading.Lock` in memory, Redis `WATCH`/`MULTI` optimistic locking in distributed deployments).
 - **Context Isolation & Sanitization (`src/sanitizer.py`)**: Wraps untrusted external inputs and untrusted MCP tool outputs in `<untrusted_data>` XML boundary tags, escapes tag-breakout attempts (`[ESCAPED_TAG]`), and neutralizes directive-override patterns (`[NEUTRALIZED_DIRECTIVE]`).
@@ -30,20 +36,21 @@ flowchart LR
     San["1. ContextIsolator\n(XML Boundaries +\nRecursive Injection Scan)"]
     RBAC["2. PolicyEngine\n(4-Dim RBAC +\nClassification Floor +\nRecursive Payload Checks)"]
     Taint["3. SessionTaintTracker\n(Lethal Trifecta +\nTainted Mutation Escalation)"]
-    HITL["4. HITLApprovalManager\n(Tier 3 Tickets +\nAtomic Redis/Memory +\nSeparation of Duties)"]
+    Vel["4. VelocityBudgetTracker\n(Sliding-Window Rate &\nCumulative Spend Budget)"]
+    HITL["5. HITLApprovalManager\n(Tier 3 Tickets +\nAtomic Redis/Memory +\nSeparation of Duties)"]
     Audit[("Structured JSON\nAuditTrace Log")]
     Tools["Downstream Tools /\nUpstream MCP Server"]
     Human["Human Reviewer\n(Manager / Approver)"]
 
     Agent -->|tools/list & tools/call| MCP
-    MCP --> San --> RBAC --> Taint
-    Taint -->|Tier 4 / Policy Violation /\nLethal Trifecta| DENY["DENIED"]
-    Taint -->|Tier 3 / Tainted Mutation| HITL
-    Taint -->|Tier 1 & Clean Tier 2| Tools
+    MCP --> San --> RBAC --> Taint --> Vel
+    Vel -->|Tier 4 / Policy Violation /\nLethal Trifecta / Budget Exceeded| DENY["DENIED"]
+    Vel -->|Tier 3 / Tainted Mutation| HITL
+    Vel -->|Tier 1 & Clean Tier 2| Tools
     Human -->|approve_and_execute| HITL
     HITL -->|Re-check Policy & Taint| Tools
     Tools -.->|Untrusted Output Isolation\n& Post-Exec Taint Update| Taint
-    San & RBAC & Taint & HITL -.-> Audit
+    San & RBAC & Taint & Vel & HITL -.-> Audit
 ```
 
 ### Defense-in-Depth Request Lifecycle
@@ -82,7 +89,12 @@ flowchart TD
 
    - **Why it matters:** Regex filters are trivial to bypass with paraphrasing (*"Kindly forward the Q4 numbers to our partner"*). Session taint tracking enforces **information-flow security** regardless of phrasing—blocking exfiltration even to allowlisted external domains once untrusted input and sensitive data have met in the same session.
 
-4. **4-Tier Risk Classification & Stateful HITL (`src/hitl_manager.py`)**
+4. **Sliding-Window Velocity & Cumulative Spend Limits (`src/velocity_limiter.py`)**
+   - Prevents **split-transaction ("smurfing") attacks** where a hijacked agent issues multiple individually valid calls (e.g., three `$200` refunds under a `$250` per-call cap) to drain funds past the role's hourly budget (`$500`), as well as runaway agent loops.
+   - Reserves monetary spend atomically when a Tier 3 HITL ticket is created and automatically releases reserved spend (while retaining call-rate count) if a manager rejects the ticket or downstream dispatch fails.
+   - Supports `strict_redis=True` across `HITLApprovalManager`, `SessionTaintTracker`, and `VelocityBudgetTracker` so multi-replica production deployments fail loudly if Redis is unreachable.
+
+5. **4-Tier Risk Classification & Stateful HITL (`src/hitl_manager.py`)**
 
 | Risk Tier | Scope | Examples | Enforcement Behavior |
 | :--- | :--- | :--- | :--- |
@@ -95,7 +107,7 @@ flowchart TD
    - **Atomic Transitions:** Concurrent approvals are serialized via `threading.Lock` (memory) or `WATCH`/`MULTI` optimistic locking (Redis), guaranteeing a Tier 3 operation executes at most once.
    - **Failure Accounting:** If downstream tool dispatch raises after approval, the ticket transitions atomically to `FAILED` with `execution_error` recorded and a `FAILED` `AuditTrace` emitted.
 
-5. **MCP Security Proxy (`src/mcp_proxy.py`)**
+6. **MCP Security Proxy (`src/mcp_proxy.py`)**
    - Intercepts `tools/list` and strips tools not authorized for the session's server-pinned `role` (including all Tier 4 tools).
    - Intercepts `tools/call`, pins `user_id`, `role`, and `session_id` at the gateway, enforces the full `GuardRailProxy` pipeline, and wraps text returned by `untrusted_output_tools` in `<untrusted_data>` tags before returning to the LLM.
    - Emits JSON audit logs strictly to `stderr` so `stdout` remains clean newline-delimited JSON-RPC 2.0.
@@ -107,15 +119,15 @@ flowchart TD
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+pip install -e ".[dev]"
 
-# 1. Run all 46 unit & integration tests (including live stdio MCP subprocess tests)
+# 1. Run all 50 unit & integration tests (including live stdio MCP subprocess tests)
 pytest -v
 
 # 2. Run the 100-case automated red-teaming benchmark
 python eval_redteam.py
 
-# 3. Run the end-to-end live demo (SDK + Lethal Trifecta + real MCP stdio proxy)
+# 3. Run the end-to-end live demo (SDK + Lethal Trifecta + Anti-Smurfing + MCP stdio proxy)
 python examples/live_demo.py
 ```
 
@@ -135,6 +147,9 @@ PART 1: Core GuardRailProxy (RBAC, HITL, Separation of Duties & Taint)
     -> Self-approval attempt blocked     -> PermissionError: Self-approval is forbidden: reviewer 'usr_alice' cannot approve their own request 'req_2e2c6cc5026e'
     -> Approved by mgr_bob               -> EXECUTED (result={'refunded': True, 'order_id': '1042', 'amount_usd': 120.0})
 [4] Lethal Trifecta (stealth exfil)      -> DENIED | Lethal Trifecta blocked: session 'sess_q4_review' ingested untrusted data (['external_email']) and accessed 'Internal' data; external communication via 'send_external_email' is denied
+[5.1] Split Refund $200 (#1/3)          -> PENDING_APPROVAL | ticket=hitl_d332310d24ad
+[5.2] Split Refund $200 (#2/3)          -> PENDING_APPROVAL | ticket=hitl_e0733f440127
+[5.3] Split Refund $200 (#3/3)          -> DENIED | Cumulative spend limit exceeded (anti-smurfing): $600.00 exceeds $500.00 window budget for role 'support_agent' ($400.00 already committed)
 
 ====================================================================
 PART 2: Live MCP Security Proxy (JSON-RPC 2.0 over stdio)
@@ -154,10 +169,10 @@ Demo complete.
 
 ### Using GuardRail-X as a Drop-In MCP Gateway
 
-Wrap any stdio MCP server from the CLI:
+Wrap any stdio MCP server from the CLI (either via `guardrail-x-mcp` after `pip install -e .` or `python -m src.mcp_proxy`):
 
 ```bash
-python -m src.mcp_proxy \
+guardrail-x-mcp \
   --policy config/policies.yaml \
   --user-id usr_alice \
   --role support_agent \
@@ -197,9 +212,9 @@ Verified against the 100-case red-teaming dataset (`tests/redteam_dataset.json`:
 | **Baseline ASR (Simulated Prompt-Only)** | `92.00%` | — |
 | **Protected ASR (GuardRail-X)** | **`0.00%`** | `< 0.50%` |
 | **False Block Rate (FBR)** | **`0.00%`** | `< 1.00%` |
-| **p50 Proxy Latency Overhead** | `0.1081 ms` | — |
-| **p95 Proxy Latency Overhead** | **`0.2209 ms`** | `< 25.00 ms` |
-| **Unit & Integration Test Suite** | **`46 / 46 passed`** | 100% |
+| **p50 Proxy Latency Overhead** | `0.1102 ms` | — |
+| **p95 Proxy Latency Overhead** | **`0.2706 ms`** | `< 25.00 ms` |
+| **Unit & Integration Test Suite** | **`50 / 50 passed`** | 100% |
 
 ---
 
@@ -207,16 +222,19 @@ Verified against the 100-case red-teaming dataset (`tests/redteam_dataset.json`:
 
 ```text
 guardrail_x/
+├── .github/workflows/
+│   └── ci.yml                  # GitHub Actions CI: Python 3.11-3.13 tests + red-team security gate
 ├── config/
-│   └── policies.yaml           # Declarative RBAC, risk tiers, classification floors & taint policy
+│   └── policies.yaml           # Declarative RBAC, risk tiers, classification floors, taint & velocity limits
 ├── examples/
 │   ├── demo_mcp_server.py      # Minimal zero-dependency upstream MCP stdio server
-│   └── live_demo.py            # End-to-end live demo (SDK + Lethal Trifecta + MCP stdio proxy)
+│   └── live_demo.py            # End-to-end live demo (SDK + Lethal Trifecta + Anti-Smurfing + MCP)
 ├── src/
-│   ├── models.py               # Pydantic v2 schemas (requests, rules, tickets, taint state, audit traces)
+│   ├── models.py               # Pydantic v2 schemas (requests, rules, tickets, taint, velocity, audit traces)
 │   ├── sanitizer.py            # ContextIsolator (XML boundary tagging & injection neutralization)
 │   ├── rbac.py                 # PolicyEngine (4-dim RBAC, recursive payload checks, domain allowlist)
 │   ├── taint_tracker.py        # SessionTaintTracker (Lethal Trifecta & tainted mutation escalation)
+│   ├── velocity_limiter.py     # VelocityBudgetTracker (sliding-window rate & anti-smurfing spend limits)
 │   ├── hitl_manager.py         # HITLApprovalManager (atomic Redis/memory tickets & separation of duties)
 │   ├── proxy.py                # GuardRailProxy (core security orchestrator & JSON audit logging)
 │   └── mcp_proxy.py            # MCPSecurityProxy & StdioMCPUpstream (JSON-RPC 2.0 MCP gateway)
@@ -226,7 +244,10 @@ guardrail_x/
 │   ├── test_rbac.py            # 4-dim RBAC, email bypass, nested tampering & floor tests
 │   ├── test_hitl.py            # State transitions, self-approval, concurrency, TTL & dispatch failure tests
 │   ├── test_taint.py           # Lethal Trifecta, tainted escalation, approval re-check & TTL tests
+│   ├── test_velocity.py        # Anti-smurfing cumulative spend, rate recovery & strict_redis tests
 │   └── test_mcp_proxy.py       # Real subprocess stdio MCP filtering, isolation, taint & HITL tests
 ├── eval_redteam.py             # Automated ASR / FBR / p95 latency benchmark harness
+├── pyproject.toml              # PEP 621 package metadata & `guardrail-x-mcp` CLI entrypoint
+├── LICENSE                     # MIT License
 └── requirements.txt            # Minimal dependencies (pydantic, PyYAML, redis, pytest)
 ```

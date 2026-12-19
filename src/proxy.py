@@ -18,6 +18,7 @@ from src.models import (
 from src.rbac import PolicyEngine
 from src.sanitizer import ContextIsolator, SanitizationResult
 from src.taint_tracker import SessionTaintTracker
+from src.velocity_limiter import VelocityBudgetTracker
 
 ToolHandler = Callable[[dict[str, Any]], dict[str, Any]]
 
@@ -37,6 +38,7 @@ class GuardRailProxy:
         ticket_ttl_seconds: int = 86400,
         session_ttl_seconds: int = 3600,
         require_reviewer_role: bool = False,
+        strict_redis: bool = False,
     ) -> None:
         self.sanitizer = ContextIsolator()
         self.policy_engine = PolicyEngine(policy_path=policy_path)
@@ -45,10 +47,16 @@ class GuardRailProxy:
             ticket_ttl_seconds=ticket_ttl_seconds,
             allowed_approver_roles=self.policy_engine.approver_roles,
             require_reviewer_role=require_reviewer_role,
+            strict_redis=strict_redis,
         )
         self.taint_tracker = SessionTaintTracker(
             redis_url=redis_url,
             session_ttl_seconds=session_ttl_seconds,
+            strict_redis=strict_redis,
+        )
+        self.velocity_tracker = VelocityBudgetTracker(
+            redis_url=redis_url,
+            strict_redis=strict_redis,
         )
         self.allow_mock_dispatch = allow_mock_dispatch
         self._tool_registry: dict[str, ToolHandler] = {}
@@ -235,6 +243,24 @@ class GuardRailProxy:
                 }
             }
 
+        # Step 2c: Sliding-Window Velocity & Cumulative Spend Check (Anti-Smurfing)
+        velocity_metadata: dict[str, Any] = {}
+        if final_decision != DecisionType.DENY and decision.risk_tier != RiskTier.TIER_4_CRITICAL:
+            principal_key = f"{request.role}:{request.user_id}"
+            call_amount_usd = self.policy_engine.extract_monetary_total(request.parameters)
+            vel_ok, vel_reason, vel_stats = self.velocity_tracker.check_and_record(
+                principal_key=principal_key,
+                role=request.role,
+                amount_usd=call_amount_usd,
+                ref_id=request.request_id,
+                policy=self.policy_engine.velocity_policy,
+            )
+            if vel_stats:
+                velocity_metadata = {"velocity_budget": vel_stats}
+            if not vel_ok:
+                final_decision = DecisionType.DENY
+                final_reason = vel_reason
+
         # Step 3: Enforce Decision + Risk Tier
         if final_decision == DecisionType.DENY or decision.risk_tier == RiskTier.TIER_4_CRITICAL:
             latency_ms = (time.perf_counter_ns() - start_ns) / 1_000_000.0
@@ -253,7 +279,11 @@ class GuardRailProxy:
                 matched_rule_id=decision.matched_rule_id,
                 latency_ms=round(latency_ms, 4),
                 sanitization_applied=sanitization_applied,
-                metadata={"dimensions_checked": decision.dimensions_checked, **taint_metadata},
+                metadata={
+                    "dimensions_checked": decision.dimensions_checked,
+                    **taint_metadata,
+                    **velocity_metadata,
+                },
             )
             self._emit_audit(trace)
             return {
@@ -287,7 +317,11 @@ class GuardRailProxy:
                 ticket_id=ticket.ticket_id,
                 latency_ms=round(latency_ms, 4),
                 sanitization_applied=sanitization_applied,
-                metadata={"dimensions_checked": decision.dimensions_checked, **taint_metadata},
+                metadata={
+                    "dimensions_checked": decision.dimensions_checked,
+                    **taint_metadata,
+                    **velocity_metadata,
+                },
             )
             self._emit_audit(trace)
             return {
@@ -318,7 +352,11 @@ class GuardRailProxy:
             matched_rule_id=decision.matched_rule_id,
             latency_ms=round(latency_ms, 4),
             sanitization_applied=sanitization_applied,
-            metadata={"dimensions_checked": decision.dimensions_checked, **taint_metadata},
+            metadata={
+                "dimensions_checked": decision.dimensions_checked,
+                **taint_metadata,
+                **velocity_metadata,
+            },
         )
         self._emit_audit(trace)
         return {
@@ -368,6 +406,11 @@ class GuardRailProxy:
                 ticket_id=ticket_id,
                 error_message=denial_reason,
             )
+            self.velocity_tracker.release_spend(
+                principal_key=f"{ticket.request.role}:{ticket.request.user_id}",
+                ref_id=ticket.request.request_id,
+                window_seconds=self.policy_engine.velocity_policy.window_seconds,
+            )
             latency_ms = (time.perf_counter_ns() - start_ns) / 1_000_000.0
             trace = AuditTrace(
                 request_id=ticket.request.request_id,
@@ -399,6 +442,11 @@ class GuardRailProxy:
             result = self._dispatch_tool(ticket.request)
         except Exception as exc:
             self.hitl_manager.mark_failed(ticket_id=ticket_id, error_message=str(exc))
+            self.velocity_tracker.release_spend(
+                principal_key=f"{ticket.request.role}:{ticket.request.user_id}",
+                ref_id=ticket.request.request_id,
+                window_seconds=self.policy_engine.velocity_policy.window_seconds,
+            )
             latency_ms = (time.perf_counter_ns() - start_ns) / 1_000_000.0
             trace = AuditTrace(
                 request_id=ticket.request.request_id,
@@ -464,6 +512,11 @@ class GuardRailProxy:
             reviewer_id=reviewer_id,
             notes=notes,
             reviewer_role=reviewer_role,
+        )
+        self.velocity_tracker.release_spend(
+            principal_key=f"{ticket.request.role}:{ticket.request.user_id}",
+            ref_id=ticket.request.request_id,
+            window_seconds=self.policy_engine.velocity_policy.window_seconds,
         )
         latency_ms = (time.perf_counter_ns() - start_ns) / 1_000_000.0
         trace = AuditTrace(

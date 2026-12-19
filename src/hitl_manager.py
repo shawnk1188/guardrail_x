@@ -27,9 +27,12 @@ class HITLApprovalManager:
         ticket_ttl_seconds: int = 86400,
         allowed_approver_roles: set[str] | None = None,
         require_reviewer_role: bool = False,
+        strict_redis: bool = False,
     ) -> None:
         if ticket_ttl_seconds <= 0:
             raise ValueError("ticket_ttl_seconds must be positive")
+        if strict_redis and not redis_url:
+            raise ConnectionError("strict_redis=True requires a valid redis_url")
         self.ticket_ttl_seconds = ticket_ttl_seconds
         self.allowed_approver_roles: set[str] = set(allowed_approver_roles or set())
         self.require_reviewer_role = require_reviewer_role
@@ -38,16 +41,24 @@ class HITLApprovalManager:
         self._redis_client: Any = None
         self.backend: str = "memory"
 
-        if redis_url and redis is not None:
-            try:
-                client = redis.Redis.from_url(redis_url, decode_responses=True)
-                client.ping()
-                self._redis_client = client
-                self.backend = "redis"
-            except Exception:
-                # Graceful fallback to in-memory store for local dev / tests
-                self._redis_client = None
-                self.backend = "memory"
+        if redis_url:
+            if redis is None:
+                if strict_redis:
+                    raise ConnectionError("redis package is not installed (strict_redis=True)")
+            else:
+                try:
+                    client = redis.Redis.from_url(redis_url, decode_responses=True)
+                    client.ping()
+                    self._redis_client = client
+                    self.backend = "redis"
+                except Exception as exc:
+                    if strict_redis:
+                        raise ConnectionError(
+                            f"Failed to connect to Redis at {redis_url!r} (strict_redis=True): {exc}"
+                        ) from exc
+                    # Graceful fallback to in-memory store for local dev / tests
+                    self._redis_client = None
+                    self.backend = "memory"
 
     def _validate_reviewer(
         self,

@@ -70,6 +70,28 @@ taint_policy:
   deny_on_lethal_trifecta: true
   escalate_tainted_mutations_to_hitl: true
 
+# Sliding-window velocity & cumulative monetary spend budgets (anti-smurfing defense)
+velocity_limits:
+  enabled: true
+  window_seconds: 3600
+  default_max_calls_per_window: 100
+  role_limits:
+    support_agent:
+      max_calls_per_window: 60
+      max_cumulative_usd_per_window: 500.0
+    finance_analyst:
+      max_calls_per_window: 60
+      max_cumulative_usd_per_window: 15000.0
+    comms_manager:
+      max_calls_per_window: 40
+      max_cumulative_usd_per_window: 0.0
+    engineer:
+      max_calls_per_window: 100
+      max_cumulative_usd_per_window: 0.0
+    guest:
+      max_calls_per_window: 30
+      max_cumulative_usd_per_window: 0.0
+
 # Allowed external domains for outbound communication tools
 allowed_external_domains:
   - "company.com"

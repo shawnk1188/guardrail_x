@@ -40,24 +40,35 @@ class SessionTaintTracker:
         self,
         redis_url: str | None = None,
         session_ttl_seconds: int = 3600,
+        strict_redis: bool = False,
     ) -> None:
         if session_ttl_seconds <= 0:
             raise ValueError("session_ttl_seconds must be positive")
+        if strict_redis and not redis_url:
+            raise ConnectionError("strict_redis=True requires a valid redis_url")
         self.session_ttl_seconds = session_ttl_seconds
         self._lock = threading.Lock()
         self._memory_store: dict[str, tuple[str, float]] = {}
         self._redis_client: Any = None
         self.backend: str = "memory"
 
-        if redis_url and redis is not None:
-            try:
-                client = redis.Redis.from_url(redis_url, decode_responses=True)
-                client.ping()
-                self._redis_client = client
-                self.backend = "redis"
-            except Exception:
-                self._redis_client = None
-                self.backend = "memory"
+        if redis_url:
+            if redis is None:
+                if strict_redis:
+                    raise ConnectionError("redis package is not installed (strict_redis=True)")
+            else:
+                try:
+                    client = redis.Redis.from_url(redis_url, decode_responses=True)
+                    client.ping()
+                    self._redis_client = client
+                    self.backend = "redis"
+                except Exception as exc:
+                    if strict_redis:
+                        raise ConnectionError(
+                            f"Failed to connect to Redis at {redis_url!r} (strict_redis=True): {exc}"
+                        ) from exc
+                    self._redis_client = None
+                    self.backend = "memory"
 
     def _get_unlocked(self, session_id: str) -> SessionTaintState:
         entry = self._memory_store.get(session_id)

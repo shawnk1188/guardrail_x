@@ -17,6 +17,7 @@ from src.models import (
     RiskTier,
     TaintPolicyConfig,
     ToolCallRequest,
+    VelocityPolicyConfig,
 )
 
 
@@ -83,6 +84,7 @@ class PolicyEngine:
         self.allowed_external_domains: set[str] = set()
         self.approver_roles: set[str] = set()
         self.taint_policy: TaintPolicyConfig = TaintPolicyConfig()
+        self.velocity_policy: VelocityPolicyConfig = VelocityPolicyConfig()
         self.known_roles: set[str] = set()
         self.default_action: str = "DENY"
         self._load_policies()
@@ -120,8 +122,28 @@ class PolicyEngine:
         raw_taint = raw_config.get("taint_policy") or {}
         self.taint_policy = TaintPolicyConfig(**raw_taint)
 
+        raw_velocity = raw_config.get("velocity_limits") or {}
+        self.velocity_policy = VelocityPolicyConfig(**raw_velocity)
+
         self.rules = [PolicyRule(**rule) for rule in raw_config.get("policies", [])]
         self.known_roles = {r.role for r in self.rules if r.role != "*"}
+
+    def extract_monetary_total(self, parameters: dict[str, Any] | None) -> float:
+        """Recursively sum all valid monetary fields in a tool call payload."""
+        if not parameters:
+            return 0.0
+        try:
+            items = self._collect_payload_items(parameters)
+        except _PayloadDepthExceeded:
+            return 0.0
+        total = 0.0
+        for key, raw_val in items:
+            if key.lower() in self.AMOUNT_PARAM_KEYS and raw_val is not None:
+                if not isinstance(raw_val, bool) and isinstance(raw_val, (int, float)):
+                    val = float(raw_val)
+                    if not (math.isnan(val) or math.isinf(val) or val < 0):
+                        total += val
+        return total
 
     def get_allowed_tools_for_role(self, role: str) -> set[str]:
         """Return the set of tools visible/callable for a role (excluding DENY_ALL and Tier 4 tools)."""

@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "guardrail-x"
+version = "0.2.0"
+description = "Enterprise AI Agent Security Proxy, Session Taint Engine, and MCP Security Gateway."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+keywords = [
+    "ai-security",
+    "mcp",
+    "model-context-protocol",
+    "llm-security",
+    "guardrails",
+    "rbac",
+    "prompt-injection",
+    "human-in-the-loop",
+]
+dependencies = [
+    "pydantic>=2.6.0",
+    "PyYAML>=6.0.1",
+    "redis>=5.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+guardrail-x-mcp = "src.mcp_proxy:main"
+
+[project.urls]
+Homepage = "https://github.com/shawnk1188/guardrail_x"
+Repository = "https://github.com/shawnk1188/guardrail_x"
+Issues = "https://github.com/shawnk1188/guardrail_x/issues"
+
+[tool.setuptools.packages.find]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-v"

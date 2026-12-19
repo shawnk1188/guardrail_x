@@ -152,6 +152,22 @@ class HITLTicket(BaseModel):
     execution_error: str | None = None
 
 
+class RoleVelocityLimit(BaseModel):
+    """Per-role sliding-window rate and cumulative monetary spend limits."""
+
+    max_calls_per_window: int = Field(default=100, ge=1)
+    max_cumulative_usd_per_window: float = Field(default=0.0, ge=0.0)
+
+
+class VelocityPolicyConfig(BaseModel):
+    """Declarative sliding-window velocity & cumulative spend (anti-smurfing) policy."""
+
+    enabled: bool = True
+    window_seconds: int = Field(default=3600, ge=1)
+    default_max_calls_per_window: int = Field(default=100, ge=1)
+    role_limits: dict[str, RoleVelocityLimit] = Field(default_factory=dict)
+
+
 class TaintPolicyConfig(BaseModel):
     """Declarative session taint-tracking and Lethal Trifecta policy."""
 

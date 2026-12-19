@@ -408,6 +408,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--session-id", default=None, help="Optional session ID for taint tracking")
     parser.add_argument("--redis-url", default=None, help="Optional Redis URL for HITL & taint state")
     parser.add_argument(
+        "--strict-redis",
+        action="store_true",
+        help="Fail loudly if Redis is unreachable instead of falling back to in-memory storage",
+    )
+    parser.add_argument(
         "--no-filter-tools",
         action="store_true",
         help="Disable role-based filtering of upstream tools/list responses",
@@ -431,6 +436,7 @@ def main(argv: list[str] | None = None) -> int:
         redis_url=args.redis_url,
         logger=audit_logger,
         allow_mock_dispatch=False,
+        strict_redis=args.strict_redis,
     )
     upstream = StdioMCPUpstream(upstream_cmd)
     mcp_proxy = MCPSecurityProxy(

@@ -140,6 +140,21 @@ def run_sdk_demo() -> None:
     )
     print(f"[4] Lethal Trifecta (stealth exfil)      -> {r4['status']} | {r4['reason']}")
 
+    # 5. Anti-Smurfing Cumulative Spend Guardrail (3 x $200 = $600 > $500 window budget)
+    for i in range(1, 4):
+        smurf_resp = proxy.handle_tool_call(
+            ToolCallRequest(
+                user_id="usr_smurf",
+                role="support_agent",
+                tool_name="issue_refund",
+                resource=f"order:200{i}",
+                data_classification=DataClassification.FINANCIAL,
+                parameters={"order_id": f"200{i}", "amount_usd": 200.0},
+            )
+        )
+        suffix = f"ticket={smurf_resp['ticket_id']}" if "ticket_id" in smurf_resp else smurf_resp["reason"]
+        print(f"[5.{i}] Split Refund $200 (#{i}/3)          -> {smurf_resp['status']} | {suffix}")
+
 
 def run_mcp_demo() -> None:
     _banner("PART 2: Live MCP Security Proxy (JSON-RPC 2.0 over stdio)")
