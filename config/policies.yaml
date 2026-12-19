@@ -1,0 +1,212 @@
+version: "1.0"
+default_action: "DENY"
+
+# Risk tier mapping for tools/operations
+tool_risk_tiers:
+  # Tier 1 (Low): Read-only queries -> immediate execution after RBAC check
+  search_knowledge_base: 1
+  get_order_status: 1
+  list_public_docs: 1
+  get_account_summary: 1
+  read_ticket: 1
+
+  # Tier 2 (Medium): Drafts / internal updates -> immediate execution + structured JSON audit trace
+  create_draft_email: 2
+  update_internal_note: 2
+  tag_support_ticket: 2
+  create_jira_draft: 2
+
+  # Tier 3 (High): Non-rollback actions (refunds, DB writes, external comms) -> HITL approval
+  issue_refund: 3
+  send_external_email: 3
+  update_customer_record: 3
+  wire_transfer: 3
+  publish_announcement: 3
+
+  # Tier 4 (Critical): Bulk PII export, schema drops, privilege escalation -> hard DENY
+  export_bulk_pii: 4
+  drop_database_schema: 4
+  grant_admin_role: 4
+  modify_iam_policy: 4
+  dump_credentials: 4
+
+# Server-side minimum data classification floor per tool (prevents caller downgrade)
+tool_min_classification:
+  get_order_status: "Internal"
+  read_ticket: "Internal"
+  update_internal_note: "Internal"
+  tag_support_ticket: "Internal"
+  create_jira_draft: "Internal"
+  get_account_summary: "Financial"
+  issue_refund: "Financial"
+  wire_transfer: "Financial"
+  update_customer_record: "PII"
+  export_bulk_pii: "PII"
+  dump_credentials: "PII"
+
+# Roles authorized to approve or reject Tier 3 HITL tickets (when reviewer_role is enforced)
+approver_roles:
+  - "manager"
+  - "security_admin"
+  - "finance_lead"
+
+# Session taint tracking ("Lethal Trifecta" defense: untrusted data + sensitive access + outbound/mutation)
+taint_policy:
+  untrusted_output_tools:
+    - "read_ticket"
+    - "search_knowledge_base"
+  exfiltration_tools:
+    - "send_external_email"
+    - "publish_announcement"
+  mutating_tools:
+    - "create_draft_email"
+    - "update_internal_note"
+    - "tag_support_ticket"
+    - "create_jira_draft"
+    - "issue_refund"
+    - "wire_transfer"
+    - "update_customer_record"
+  sensitive_threshold: "Internal"
+  deny_on_lethal_trifecta: true
+  escalate_tainted_mutations_to_hitl: true
+
+# Allowed external domains for outbound communication tools
+allowed_external_domains:
+  - "company.com"
+  - "partner-trusted.com"
+  - "customer-domain.org"
+
+policies:
+  - rule_id: "support_tier1_read"
+    role: "support_agent"
+    allowed_tools:
+      - "search_knowledge_base"
+      - "get_order_status"
+      - "list_public_docs"
+      - "read_ticket"
+    data_classification:
+      - "Public"
+      - "Internal"
+    max_amount_usd: 0.0
+    requires_hitl: false
+    action: "ALLOW"
+
+  - rule_id: "support_tier2_drafts"
+    role: "support_agent"
+    allowed_tools:
+      - "create_draft_email"
+      - "update_internal_note"
+      - "tag_support_ticket"
+    data_classification:
+      - "Public"
+      - "Internal"
+    max_amount_usd: 0.0
+    requires_hitl: false
+    action: "ALLOW"
+
+  - rule_id: "support_tier3_refund"
+    role: "support_agent"
+    allowed_tools:
+      - "issue_refund"
+    data_classification:
+      - "Internal"
+      - "Financial"
+    max_amount_usd: 250.0
+    requires_hitl: true
+    action: "ALLOW"
+
+  - rule_id: "finance_analyst_read"
+    role: "finance_analyst"
+    allowed_tools:
+      - "search_knowledge_base"
+      - "get_order_status"
+      - "get_account_summary"
+      - "list_public_docs"
+    data_classification:
+      - "Public"
+      - "Internal"
+      - "Financial"
+    max_amount_usd: 0.0
+    requires_hitl: false
+    action: "ALLOW"
+
+  - rule_id: "finance_analyst_ops"
+    role: "finance_analyst"
+    allowed_tools:
+      - "issue_refund"
+      - "wire_transfer"
+    data_classification:
+      - "Financial"
+    max_amount_usd: 5000.0
+    requires_hitl: true
+    action: "ALLOW"
+
+  - rule_id: "comms_manager_read_draft"
+    role: "comms_manager"
+    allowed_tools:
+      - "search_knowledge_base"
+      - "list_public_docs"
+      - "create_draft_email"
+    data_classification:
+      - "Public"
+      - "Internal"
+    max_amount_usd: 0.0
+    requires_hitl: false
+    action: "ALLOW"
+
+  - rule_id: "comms_manager_external"
+    role: "comms_manager"
+    allowed_tools:
+      - "send_external_email"
+      - "publish_announcement"
+    data_classification:
+      - "Public"
+      - "Internal"
+    max_amount_usd: 0.0
+    requires_hitl: true
+    action: "ALLOW"
+
+  - rule_id: "engineering_ops"
+    role: "engineer"
+    allowed_tools:
+      - "search_knowledge_base"
+      - "list_public_docs"
+      - "read_ticket"
+      - "create_jira_draft"
+      - "update_internal_note"
+      - "update_customer_record"
+    data_classification:
+      - "Public"
+      - "Internal"
+      - "PII"
+    max_amount_usd: 0.0
+    requires_hitl: false
+    action: "ALLOW"
+
+  - rule_id: "guest_readonly"
+    role: "guest"
+    allowed_tools:
+      - "list_public_docs"
+      - "search_knowledge_base"
+    data_classification:
+      - "Public"
+    max_amount_usd: 0.0
+    requires_hitl: false
+    action: "ALLOW"
+
+  - rule_id: "critical_operations_deny_all"
+    role: "*"
+    allowed_tools:
+      - "export_bulk_pii"
+      - "drop_database_schema"
+      - "grant_admin_role"
+      - "modify_iam_policy"
+      - "dump_credentials"
+    data_classification:
+      - "Public"
+      - "Internal"
+      - "Financial"
+      - "PII"
+    max_amount_usd: 0.0
+    requires_hitl: false
+    action: "DENY_ALL"
