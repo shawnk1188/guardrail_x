@@ -32,6 +32,7 @@ dev = [
 
 [project.scripts]
 guardrail-x-mcp = "src.mcp_proxy:main"
+guardrail-x-server = "src.http_server:main"
 
 [project.urls]
 Homepage = "https://github.com/shawnk1188/guardrail_x"

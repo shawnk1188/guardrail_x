@@ -1,0 +1,30 @@
+# Works seamlessly with both Podman Compose (`podman compose up --build`)
+# and Docker Compose (`docker compose up --build`).
+
+services:
+  redis:
+    image: docker.io/library/redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  guardrail-x:
+    build:
+      context: .
+      dockerfile: Containerfile
+    ports:
+      - "8080:8080"
+    environment:
+      GUARDRAIL_POLICY: "config/policies.yaml"
+      GUARDRAIL_HOST: "0.0.0.0"
+      GUARDRAIL_PORT: "8080"
+      GUARDRAIL_REDIS_URL: "redis://redis:6379/0"
+      GUARDRAIL_STRICT_REDIS: "true"
+      GUARDRAIL_REQUIRE_REVIEWER_ROLE: "true"
+      GUARDRAIL_ALLOW_MOCK_DISPATCH: "true"
+    depends_on:
+      redis:
+        condition: service_healthy

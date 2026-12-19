@@ -129,7 +129,25 @@ python eval_redteam.py
 
 # 3. Run the end-to-end live demo (SDK + Lethal Trifecta + Anti-Smurfing + MCP stdio proxy)
 python examples/live_demo.py
+
+# 4. Launch the HTTP Security Gateway & Live HITL Approval Dashboard locally
+python -m src.http_server --port 8080
+# Open http://localhost:8080 in your browser
 ```
+
+### Containerized Deployment with Redis (Podman / Docker)
+
+Launch the full production-style stack (non-root `guardrail-x` gateway + persistent `redis:7-alpine` with `GUARDRAIL_STRICT_REDIS=true` and `GUARDRAIL_REQUIRE_REVIEWER_ROLE=true`):
+
+```bash
+# Podman (on macOS, start the VM once if not already running: `podman machine start`)
+podman compose up --build
+
+# Or Docker
+docker compose up --build
+```
+
+Then open **http://localhost:8080** to trigger live security scenarios, approve/reject Tier 3 HITL tickets with role enforcement, and inspect structured JSON audit traces backed by Redis.
 
 ---
 
@@ -214,7 +232,7 @@ Verified against the 100-case red-teaming dataset (`tests/redteam_dataset.json`:
 | **False Block Rate (FBR)** | **`0.00%`** | `< 1.00%` |
 | **p50 Proxy Latency Overhead** | `0.1102 ms` | — |
 | **p95 Proxy Latency Overhead** | **`0.2706 ms`** | `< 25.00 ms` |
-| **Unit & Integration Test Suite** | **`50 / 50 passed`** | 100% |
+| **Unit & Integration Test Suite** | **`54 / 54 passed`** | 100% |
 
 ---
 
@@ -237,7 +255,8 @@ guardrail_x/
 │   ├── velocity_limiter.py     # VelocityBudgetTracker (sliding-window rate & anti-smurfing spend limits)
 │   ├── hitl_manager.py         # HITLApprovalManager (atomic Redis/memory tickets & separation of duties)
 │   ├── proxy.py                # GuardRailProxy (core security orchestrator & JSON audit logging)
-│   └── mcp_proxy.py            # MCPSecurityProxy & StdioMCPUpstream (JSON-RPC 2.0 MCP gateway)
+│   ├── mcp_proxy.py            # MCPSecurityProxy & StdioMCPUpstream (JSON-RPC 2.0 MCP gateway)
+│   └── http_server.py          # HTTP REST Gateway & Live HITL Approval Dashboard UI
 ├── tests/
 │   ├── redteam_dataset.json    # 100-case benign + adversarial evaluation dataset
 │   ├── test_sanitizer.py       # XML isolation & injection trigger tests
@@ -245,9 +264,12 @@ guardrail_x/
 │   ├── test_hitl.py            # State transitions, self-approval, concurrency, TTL & dispatch failure tests
 │   ├── test_taint.py           # Lethal Trifecta, tainted escalation, approval re-check & TTL tests
 │   ├── test_velocity.py        # Anti-smurfing cumulative spend, rate recovery & strict_redis tests
-│   └── test_mcp_proxy.py       # Real subprocess stdio MCP filtering, isolation, taint & HITL tests
+│   ├── test_mcp_proxy.py       # Real subprocess stdio MCP filtering, isolation, taint & HITL tests
+│   └── test_http_server.py     # HTTP REST API, approval dashboard, role enforcement & audit endpoint tests
+├── Containerfile               # Non-root OCI container image (Podman & Docker compatible)
+├── compose.yaml                # Podman/Docker Compose stack (GuardRail-X + Redis 7 with strict_redis)
 ├── eval_redteam.py             # Automated ASR / FBR / p95 latency benchmark harness
-├── pyproject.toml              # PEP 621 package metadata & `guardrail-x-mcp` CLI entrypoint
+├── pyproject.toml              # PEP 621 metadata (`guardrail-x-mcp` & `guardrail-x-server` CLIs)
 ├── LICENSE                     # MIT License
 └── requirements.txt            # Minimal dependencies (pydantic, PyYAML, redis, pytest)
 ```
